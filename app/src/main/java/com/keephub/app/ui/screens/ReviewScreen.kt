@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Timer
@@ -114,7 +115,11 @@ fun ReviewScreen(
                 if (storyState !is StoryUiState.Idle) {
                     StoryBottomSheet(
                         state = storyState,
-                        onDismiss = { vm.dismissStory() }
+                        onDismiss = { vm.dismissStory() },
+                        onRegenerate = {
+                            val sessionId = (storyState as? StoryUiState.Success)?.sessionId
+                            vm.regenerateStoryFromSheet(sessionId)
+                        }
                     )
                 }
 
@@ -124,6 +129,7 @@ fun ReviewScreen(
                         explainingKeys = explainingHistoryKeys,
                         onDismiss = { vm.dismissHistorySession() },
                         onGenerateStory = { vm.generateStoryForHistorySession(session) },
+                        onRegenerateStory = { vm.generateStoryForHistorySession(session, forceRegenerate = true) },
                         onExplainMistake = { idx, item -> vm.requestExplanationForHistoryItem(session.id, idx, item) }
                     )
                 }
@@ -1248,7 +1254,10 @@ private fun SummaryView(
         ) {
             Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
-            Text("Read AI Story with Reviewed Words", fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (ui.hasSavedStory) "View Saved AI Story" else "Read AI Story with Reviewed Words",
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
         Spacer(Modifier.height(10.dp))
@@ -1323,7 +1332,8 @@ private fun SummaryRow(row: AnswerRow) {
 @Composable
 private fun StoryBottomSheet(
     state: StoryUiState,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRegenerate: () -> Unit = {}
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1420,8 +1430,35 @@ private fun StoryBottomSheet(
                         )
                     }
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                        Text("Done", fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onRegenerate,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Re-generate", fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Button(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Done", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
                 else -> {}
@@ -1590,6 +1627,7 @@ private fun SessionDetailBottomSheet(
     explainingKeys: Set<String>,
     onDismiss: () -> Unit,
     onGenerateStory: () -> Unit,
+    onRegenerateStory: () -> Unit = {},
     onExplainMistake: (Int, SessionReviewItem) -> Unit
 ) {
     val accuracy = if (session.totalQuestions > 0) {
@@ -1747,21 +1785,40 @@ private fun SessionDetailBottomSheet(
                 ) {
                     Column(Modifier.padding(16.dp)) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "AI Vocabulary Story",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "AI Vocabulary Story",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            TextButton(
+                                onClick = onRegenerateStory,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Re-generate", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
 
                         if (session.storyWords.isNotEmpty()) {

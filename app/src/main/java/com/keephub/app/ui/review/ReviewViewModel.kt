@@ -10,6 +10,7 @@ import com.keephub.core.data.settings.SettingsStore
 import com.keephub.core.data.util.WordNormalizer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -19,7 +20,11 @@ import kotlin.random.Random
 sealed interface StoryUiState {
     object Idle : StoryUiState
     object Loading : StoryUiState
-    data class Success(val story: String, val words: List<String>) : StoryUiState
+    data class Success(
+        val story: String,
+        val words: List<String>,
+        val sessionId: Long? = null
+    ) : StoryUiState
     data class Error(val message: String) : StoryUiState
 }
 
@@ -34,7 +39,8 @@ data class ReviewUi(
     val error: String? = null,
     val dueCount: Int = 0,
     val isPractice: Boolean = false,
-    val feedback: AnswerFeedback? = null
+    val feedback: AnswerFeedback? = null,
+    val hasSavedStory: Boolean = false
 ) {
     enum class Stage { Idle, InProgress, Finished, Empty }
 }
@@ -67,6 +73,8 @@ class ReviewViewModel @Inject constructor(
     val selectedHistorySession: StateFlow<ReviewSessionRecord?> = _selectedHistorySession.asStateFlow()
 
     private var currentSessionId: Long? = null
+    private var currentSessionStory: String? = null
+    private var persistSessionJob: Job? = null
     private var queue: List<Long> = emptyList()
     private var questions: List<Question> = emptyList()
     private var questionStartMs: Long = 0L
@@ -107,6 +115,8 @@ class ReviewViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 currentSessionId = null
+                currentSessionStory = null
+                persistSessionJob = null
                 _selectedHistorySession.value = null
                 collected.clear()
                 queue = if (practice) {
@@ -457,10 +467,25 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
-    fun generateStoryFromReview() {
+    fun generateStoryFromReview(forceRegenerate: Boolean = false) {
         val words = questions.map { it.term }.distinct()
         if (words.isEmpty()) return
         viewModelScope.launch {
+            if (!forceRegenerate) {
+                persistSessionJob?.join()
+                val existingStory = currentSessionStory?.takeIf { it.isNotBlank() }
+                    ?: currentSessionId?.let { sId ->
+                        runCatching { repo.getReviewSession(sId)?.story }.getOrNull()
+                    }?.takeIf { it.isNotBlank() }
+
+                if (existingStory != null) {
+                    currentSessionStory = existingStory
+                    _ui.update { it.copy(hasSavedStory = true) }
+                    _storyState.value = StoryUiState.Success(existingStory, words, sessionId = null)
+                    return@launch
+                }
+            }
+
             _storyState.value = StoryUiState.Loading
             try {
                 val apiKey = settings.geminiApiKey.first()
@@ -470,7 +495,10 @@ class ReviewViewModel @Inject constructor(
                 }
                 val story = gemini.generateStory(apiKey, words)
                 if (!story.isNullOrBlank()) {
-                    _storyState.value = StoryUiState.Success(story, words)
+                    currentSessionStory = story
+                    _ui.update { it.copy(hasSavedStory = true) }
+                    _storyState.value = StoryUiState.Success(story, words, sessionId = null)
+                    persistSessionJob?.join()
                     currentSessionId?.let { sId ->
                         repo.updateSessionStory(sId, story, words)
                     }
@@ -509,7 +537,7 @@ class ReviewViewModel @Inject constructor(
     }
 
     private fun persistCurrentSession() {
-        viewModelScope.launch {
+        persistSessionJob = viewModelScope.launch {
             try {
                 val sessionItems = collected.map { row ->
                     SessionReviewItem(
@@ -525,7 +553,8 @@ class ReviewViewModel @Inject constructor(
                         timeMs = row.timeMs
                     )
                 }
-                val story = (_storyState.value as? StoryUiState.Success)?.story
+                val story = currentSessionStory?.takeIf { it.isNotBlank() }
+                    ?: (_storyState.value as? StoryUiState.Success)?.story
                 val storyWords = questions.map { it.term }.distinct()
                 val id = repo.saveReviewSession(
                     totalQuestions = questions.size,
@@ -584,9 +613,16 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
-    fun generateStoryForHistorySession(session: ReviewSessionRecord) {
+    fun generateStoryForHistorySession(
+        session: ReviewSessionRecord,
+        forceRegenerate: Boolean = false
+    ) {
         val words = if (session.storyWords.isNotEmpty()) session.storyWords else session.items.map { it.term }.distinct()
         if (words.isEmpty()) return
+        if (!forceRegenerate && !session.story.isNullOrBlank()) {
+            _storyState.value = StoryUiState.Success(session.story!!, words, sessionId = session.id)
+            return
+        }
         viewModelScope.launch {
             _storyState.value = StoryUiState.Loading
             try {
@@ -597,7 +633,7 @@ class ReviewViewModel @Inject constructor(
                 }
                 val story = gemini.generateStory(apiKey, words)
                 if (!story.isNullOrBlank()) {
-                    _storyState.value = StoryUiState.Success(story, words)
+                    _storyState.value = StoryUiState.Success(story, words, sessionId = session.id)
                     repo.updateSessionStory(session.id, story, words)
                     _selectedHistorySession.update { current ->
                         if (current?.id == session.id) {
@@ -613,11 +649,26 @@ class ReviewViewModel @Inject constructor(
         }
     }
 
+    fun regenerateStoryFromSheet(sessionId: Long?) {
+        if (sessionId == null) {
+            generateStoryFromReview(forceRegenerate = true)
+        } else {
+            val session = _selectedHistorySession.value?.takeIf { it.id == sessionId }
+                ?: recentSessions.value.firstOrNull { it.id == sessionId }
+            if (session != null) {
+                generateStoryForHistorySession(session, forceRegenerate = true)
+            }
+        }
+    }
+
     fun startMissedWords() {
         val missed = collected.filter { !it.correct }.map { it.wordId }.distinct()
         if (missed.isEmpty()) return
         viewModelScope.launch {
             try {
+                currentSessionId = null
+                currentSessionStory = null
+                persistSessionJob = null
                 collected.clear()
                 queue = missed
                 questions = buildQuestions(queue)
@@ -643,6 +694,8 @@ class ReviewViewModel @Inject constructor(
         questions = emptyList()
         collected.clear()
         currentSessionId = null
+        currentSessionStory = null
+        persistSessionJob = null
         _selectedHistorySession.value = null
         refreshDueCount()
     }
