@@ -463,8 +463,13 @@ class GeminiApiService(
         val cleanKey = sanitizeApiKey(apiKey)
         if (cleanKey.isBlank()) return@withContext null
 
-        val excludedClause = if (excludedTerms.isNotEmpty()) {
-            "Avoid these words that the user already knows: [${excludedTerms.take(60).joinToString(", ")}]."
+        val normalizedExcluded = excludedTerms
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .takeLast(120)
+        val excludedClause = if (normalizedExcluded.isNotEmpty()) {
+            "Avoid repeating any of these words that were already shown or saved by the user: [${normalizedExcluded.joinToString(", ")}]."
         } else ""
 
         val prompt = """

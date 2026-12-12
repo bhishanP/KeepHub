@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -32,6 +34,8 @@ class DailyWordsManager @Inject constructor(
         explicitNulls = false
     }
 
+    private val resolveMutex = Mutex()
+
     fun observeSelectedLevel(): Flow<VocabularyLevel> {
         return settings.dailyWordsLevel.map { VocabularyLevel.fromCode(it) }
     }
@@ -42,67 +46,159 @@ class DailyWordsManager @Inject constructor(
 
     /**
      * Resolves today's 5 words:
-     * - If AI is ON: Generates dynamically with Gemini (or retrieves today's cached generation).
-     * - If AI is OFF or call fails: Gracefully falls back to the curated offline bank.
+     * - Returns today's cached set for `(date, level)` if already resolved, ensuring stability across the day.
+     * - Excludes ALL previously shown daily suggestions (even if declined) and saved vocabulary terms.
+     * - If AI is ON: Generates dynamically with Gemini, filtering any accidental repeats and backfilling if needed.
+     * - If AI is OFF or call fails: Selects unseen words from the curated offline bank, performing a controlled
+     *   per-level refresh only when that level's pool of eligible words is exhausted.
+     * - Persists every presented word into the suggestion history.
      */
     suspend fun resolveWordsForDate(
         level: VocabularyLevel,
         date: LocalDate = LocalDate.now()
     ): List<LeveledWord> = withContext(Dispatchers.IO) {
-        val apiKey = settings.geminiApiKey.first()
-        val fallbackWords = DailyWordBank.getWordsForDate(level, date)
+        resolveMutex.withLock {
+            val cachedDate = settings.aiDailyWordsDate.first()
+            val cachedLevel = settings.aiDailyWordsLevel.first()
+            val cachedJson = settings.aiDailyWordsCache.first()
 
-        // If AI is off (no API key configured), return the curated offline bank immediately
-        if (apiKey.isBlank()) {
-            return@withContext fallbackWords
-        }
-
-        val cachedDate = settings.aiDailyWordsDate.first()
-        val cachedLevel = settings.aiDailyWordsLevel.first()
-        val cachedJson = settings.aiDailyWordsCache.first()
-
-        // Return today's cached AI words if already generated for this date and level
-        if (cachedDate == date.toString() && cachedLevel == level.code && cachedJson.isNotBlank()) {
-            val cached = runCatching {
-                json.decodeFromString<List<LeveledWord>>(cachedJson)
-            }.getOrNull()
-            if (!cached.isNullOrEmpty() && cached.size >= 5) {
-                return@withContext cached.take(5)
+            // Return today's cached words if already resolved for this date and level
+            if (cachedDate == date.toString() && cachedLevel == level.code && cachedJson.isNotBlank()) {
+                val cached = runCatching {
+                    json.decodeFromString<List<LeveledWord>>(cachedJson)
+                }.getOrNull()
+                if (!cached.isNullOrEmpty() && cached.size >= 5) {
+                    val result = cached.take(5)
+                    recordShownTermsLocked(result.map { it.term })
+                    return@withLock result
+                }
             }
-        }
 
-        // Dynamically generate 5 new leveled words using Gemini
-        val allSaved = runCatching {
-            repo.observeAll().first().map { it.normalizedTerm }
-        }.getOrDefault(emptyList())
+            val shownHistory = getShownTermsLocked()
+            val savedTerms = runCatching {
+                repo.observeAll().first().map { it.normalizedTerm.trim().lowercase() }
+            }.getOrDefault(emptyList())
+            val savedSet = savedTerms.filter { it.isNotBlank() }.toSet()
+            val excludedSet = (shownHistory + savedSet).toSet()
 
-        val aiWords = runCatching {
-            gemini.generateDailyWords(
-                apiKey = apiKey,
-                level = "${level.displayName} (${level.cefr})",
-                excludedTerms = allSaved
-            )
-        }.getOrNull()
+            val apiKey = settings.geminiApiKey.first()
+            var finalWords: List<LeveledWord> = emptyList()
+            var isAi = false
+            var termsToClearOnRefresh: Set<String> = emptySet()
 
-        if (!aiWords.isNullOrEmpty() && aiWords.size >= 5) {
-            val generated = aiWords.take(5).map { item ->
-                LeveledWord(
-                    term = item.term.lowercase().trim(),
-                    pos = item.pos.lowercase().trim(),
-                    ipa = item.ipa.trim(),
-                    definition = item.definition.trim(),
-                    example = item.example.trim(),
-                    mnemonic = item.mnemonic.trim(),
-                    level = level
+            if (apiKey.isNotBlank()) {
+                val aiWords = runCatching {
+                    gemini.generateDailyWords(
+                        apiKey = apiKey,
+                        level = "${level.displayName} (${level.cefr})",
+                        excludedTerms = (shownHistory + savedTerms).distinct()
+                    )
+                }.getOrNull()
+
+                if (!aiWords.isNullOrEmpty()) {
+                    val seenInBatch = mutableSetOf<String>()
+                    val uniqueUnseen = aiWords.mapNotNull { item ->
+                        val norm = item.term.lowercase().trim()
+                        if (norm.isBlank() || norm in excludedSet || !seenInBatch.add(norm)) {
+                            null
+                        } else {
+                            LeveledWord(
+                                term = norm,
+                                pos = item.pos.lowercase().trim(),
+                                ipa = item.ipa.trim(),
+                                definition = item.definition.trim(),
+                                example = item.example.trim(),
+                                mnemonic = item.mnemonic.trim(),
+                                level = level
+                            )
+                        }
+                    }.take(5)
+
+                    if (uniqueUnseen.size >= 5) {
+                        finalWords = uniqueUnseen
+                        isAi = true
+                    } else if (uniqueUnseen.isNotEmpty()) {
+                        val needed = 5 - uniqueUnseen.size
+                        val backfill = DailyWordBank.selectWordsForDate(
+                            level = level,
+                            date = date,
+                            excludedTerms = excludedSet + uniqueUnseen.map { it.term },
+                            savedTerms = savedSet,
+                            shownOrder = shownHistory,
+                            count = needed
+                        )
+                        if (backfill.poolExhausted) {
+                            termsToClearOnRefresh = DailyWordBank.words[level].orEmpty()
+                                .map { it.term.lowercase() }
+                                .toSet()
+                        }
+                        finalWords = uniqueUnseen + backfill.words
+                        isAi = true
+                    }
+                }
+            }
+
+            if (finalWords.isEmpty()) {
+                val selection = DailyWordBank.selectWordsForDate(
+                    level = level,
+                    date = date,
+                    excludedTerms = excludedSet,
+                    savedTerms = savedSet,
+                    shownOrder = shownHistory,
+                    count = 5
+                )
+                finalWords = selection.words
+                isAi = false
+                if (selection.poolExhausted) {
+                    termsToClearOnRefresh = DailyWordBank.words[level].orEmpty()
+                        .map { it.term.lowercase() }
+                        .toSet()
+                }
+            }
+
+            if (finalWords.isNotEmpty()) {
+                val serialized = json.encodeToString(finalWords)
+                settings.setAiDailyWords(serialized, date.toString(), level.code, isAi = isAi)
+                recordShownTermsLocked(
+                    terms = finalWords.map { it.term },
+                    termsToClearBeforeRecording = termsToClearOnRefresh
                 )
             }
-            val serialized = json.encodeToString(generated)
-            settings.setAiDailyWords(serialized, date.toString(), level.code)
-            return@withContext generated
+            finalWords
         }
+    }
 
-        // Seamless fallback to curated offline bank if Gemini call failed or offline
-        fallbackWords
+    private suspend fun getShownTermsLocked(): List<String> {
+        val raw = settings.shownDailyWordTermsJson.first()
+        return runCatching {
+            json.decodeFromString<List<String>>(raw)
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun recordShownTermsLocked(
+        terms: List<String>,
+        termsToClearBeforeRecording: Set<String> = emptySet()
+    ) {
+        val normalizedNew = terms.map { it.trim().lowercase() }.filter { it.isNotBlank() }
+        if (normalizedNew.isEmpty() && termsToClearBeforeRecording.isEmpty()) return
+
+        val current = getShownTermsLocked()
+        val base = if (termsToClearBeforeRecording.isNotEmpty()) {
+            current.filter { it !in termsToClearBeforeRecording }
+        } else {
+            current
+        }
+        val merged = (base + normalizedNew).distinct().takeLast(MAX_SHOWN_HISTORY)
+        if (merged != current) {
+            settings.setShownDailyWordTermsJson(json.encodeToString(merged))
+        }
+    }
+
+    suspend fun getShownSuggestionHistory(): List<String> = withContext(Dispatchers.IO) {
+        resolveMutex.withLock { getShownTermsLocked() }
     }
 
     suspend fun isAiGeneratedForToday(
@@ -114,7 +210,8 @@ class DailyWordsManager @Inject constructor(
         val cachedDate = settings.aiDailyWordsDate.first()
         val cachedLevel = settings.aiDailyWordsLevel.first()
         val cachedJson = settings.aiDailyWordsCache.first()
-        cachedDate == date.toString() && cachedLevel == level.code && cachedJson.isNotBlank()
+        val isAi = settings.dailyWordsCacheIsAi.first()
+        isAi && cachedDate == date.toString() && cachedLevel == level.code && cachedJson.isNotBlank()
     }
 
     /**
@@ -212,5 +309,9 @@ class DailyWordsManager @Inject constructor(
             if (id > 0) added.add(id)
         }
         added
+    }
+
+    companion object {
+        private const val MAX_SHOWN_HISTORY = 1000
     }
 }

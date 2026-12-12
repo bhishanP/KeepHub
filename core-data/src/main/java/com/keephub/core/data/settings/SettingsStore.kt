@@ -23,6 +23,8 @@ object Keys {
     val AI_DAILY_WORDS_CACHE = stringPreferencesKey("ai_daily_words_cache")
     val AI_DAILY_WORDS_DATE = stringPreferencesKey("ai_daily_words_date")
     val AI_DAILY_WORDS_LEVEL = stringPreferencesKey("ai_daily_words_level")
+    val DAILY_WORDS_CACHE_IS_AI = booleanPreferencesKey("daily_words_cache_is_ai")
+    val SHOWN_DAILY_WORD_TERMS = stringPreferencesKey("shown_daily_word_terms")
 }
 
 class SettingsStore(private val context: Context) {
@@ -54,6 +56,12 @@ class SettingsStore(private val context: Context) {
         context.dataStore.data.map { it[Keys.AI_DAILY_WORDS_DATE] ?: "" }
     val aiDailyWordsLevel: Flow<String> =
         context.dataStore.data.map { it[Keys.AI_DAILY_WORDS_LEVEL] ?: "" }
+    val dailyWordsCacheIsAi: Flow<Boolean> =
+        context.dataStore.data.map {
+            it[Keys.DAILY_WORDS_CACHE_IS_AI] ?: (!it[Keys.AI_DAILY_WORDS_CACHE].isNullOrBlank())
+        }
+    val shownDailyWordTermsJson: Flow<String> =
+        context.dataStore.data.map { it[Keys.SHOWN_DAILY_WORD_TERMS] ?: "[]" }
 
     suspend fun setTranslationLang(code: String) =
         context.dataStore.edit { it[Keys.TRANSLATION_LANG] = code }
@@ -88,11 +96,12 @@ class SettingsStore(private val context: Context) {
     suspend fun setDailyWordsAutoAdd(enabled: Boolean) =
         context.dataStore.edit { it[Keys.DAILY_WORDS_AUTO_ADD] = enabled }
 
-    suspend fun setAiDailyWords(cacheJson: String, dateStr: String, level: String) =
+    suspend fun setAiDailyWords(cacheJson: String, dateStr: String, level: String, isAi: Boolean = true) =
         context.dataStore.edit {
             it[Keys.AI_DAILY_WORDS_CACHE] = cacheJson
             it[Keys.AI_DAILY_WORDS_DATE] = dateStr
             it[Keys.AI_DAILY_WORDS_LEVEL] = level
+            it[Keys.DAILY_WORDS_CACHE_IS_AI] = isAi
         }
 
     suspend fun clearAiDailyWords() =
@@ -100,5 +109,9 @@ class SettingsStore(private val context: Context) {
             it.remove(Keys.AI_DAILY_WORDS_CACHE)
             it.remove(Keys.AI_DAILY_WORDS_DATE)
             it.remove(Keys.AI_DAILY_WORDS_LEVEL)
+            it.remove(Keys.DAILY_WORDS_CACHE_IS_AI)
         }
+
+    suspend fun setShownDailyWordTermsJson(termsJson: String) =
+        context.dataStore.edit { it[Keys.SHOWN_DAILY_WORD_TERMS] = termsJson }
 }

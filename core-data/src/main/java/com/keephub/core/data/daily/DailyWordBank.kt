@@ -959,15 +959,72 @@ object DailyWordBank {
         )
     )
 
+    data class DailySelectionResult(
+        val words: List<LeveledWord>,
+        val poolExhausted: Boolean
+    )
+
+    fun selectWordsForDate(
+        level: VocabularyLevel,
+        date: LocalDate,
+        excludedTerms: Set<String> = emptySet(),
+        savedTerms: Set<String> = emptySet(),
+        shownOrder: List<String> = emptyList(),
+        count: Int = 5
+    ): DailySelectionResult {
+        val pool = words[level] ?: words[VocabularyLevel.INTERMEDIATE]!!
+        if (count <= 0 || pool.isEmpty()) return DailySelectionResult(emptyList(), false)
+
+        val epochDay = date.toEpochDay()
+        val startIndex = ((epochDay * count % pool.size + pool.size) % pool.size).toInt()
+        val normalizedExcluded = excludedTerms.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        val normalizedSaved = savedTerms.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+
+        val selected = mutableListOf<LeveledWord>()
+        val seenInResult = mutableSetOf<String>()
+
+        // Pass 1: select unseen/unexcluded words starting at deterministic rotated index
+        for (offset in pool.indices) {
+            if (selected.size >= count) break
+            val candidate = pool[(startIndex + offset) % pool.size]
+            val norm = candidate.term.lowercase()
+            if (norm !in normalizedExcluded && seenInResult.add(norm)) {
+                selected.add(candidate)
+            }
+        }
+
+        val poolExhausted = selected.size < count
+        if (poolExhausted) {
+            // Controlled refresh: prefer words not currently saved in user's vocabulary first,
+            // ordered by oldest shown in history, then any remaining pool entries.
+            val historyRank = shownOrder
+                .map { it.trim().lowercase() }
+                .withIndex()
+                .associate { (idx, term) -> term to idx }
+
+            val rotatedCandidates = pool.indices.map { offset -> pool[(startIndex + offset) % pool.size] }
+            val fallbackCandidates = rotatedCandidates
+                .filter { it.term.lowercase() !in seenInResult }
+                .sortedWith(
+                    compareBy<LeveledWord>(
+                        { it.term.lowercase() in normalizedSaved },
+                        { historyRank[it.term.lowercase()] ?: -1 }
+                    )
+                )
+
+            for (candidate in fallbackCandidates) {
+                if (selected.size >= count) break
+                if (seenInResult.add(candidate.term.lowercase())) {
+                    selected.add(candidate)
+                }
+            }
+        }
+
+        return DailySelectionResult(words = selected, poolExhausted = poolExhausted)
+    }
+
     fun getWordsForDate(
         level: VocabularyLevel,
         date: LocalDate
-    ): List<LeveledWord> {
-        val pool = words[level] ?: words[VocabularyLevel.INTERMEDIATE]!!
-        val epochDay = date.toEpochDay()
-        val startIndex = ((epochDay * 5 % pool.size + pool.size) % pool.size).toInt()
-        return (0 until 5).map { i ->
-            pool[(startIndex + i) % pool.size]
-        }
-    }
+    ): List<LeveledWord> = selectWordsForDate(level, date).words
 }
