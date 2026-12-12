@@ -17,7 +17,7 @@ interface SenseDao {
     @Query("SELECT * FROM senses WHERE wordId = :wordId")
     suspend fun forWord(wordId: Long): List<SenseEntity>
 
-    @Query("SELECT definition FROM senses WHERE wordId != :excludeWordId ORDER BY RANDOM() LIMIT :limit")
+    @Query("SELECT DISTINCT definition FROM senses WHERE wordId != :excludeWordId ORDER BY RANDOM() LIMIT :limit")
     suspend fun randomDefinitions(excludeWordId: Long, limit: Int): List<String>
 
 }

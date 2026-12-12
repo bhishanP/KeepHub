@@ -146,6 +146,18 @@ fun WordListScreen(
                     }
                 },
                 actions = {
+                    if (dailySummary.isReviewedToday && dailySummary.words.isNotEmpty()) {
+                        IconButton(
+                            onClick = { navController.navigate(Routes.DAILY_WORDS) },
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AutoAwesome,
+                                contentDescription = "View today's 5 words",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = { isSearchActive = !isSearchActive },
                         modifier = Modifier.size(48.dp)

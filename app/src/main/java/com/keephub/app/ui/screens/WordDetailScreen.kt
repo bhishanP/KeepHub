@@ -131,6 +131,7 @@ fun WordDetailScreen(
                 }
 
                 // Header Card
+                val topAudioUrl = w.senses.firstOrNull { it.audioUrls.isNotEmpty() }?.audioUrls?.firstOrNull()
                 OutlinedCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -166,7 +167,7 @@ fun WordDetailScreen(
 
                             PronunciationButton(
                                 term = w.word.term,
-                                audioUrl = w.senses.firstOrNull { it.audioUrls.isNotEmpty() }?.audioUrls?.firstOrNull()
+                                audioUrl = topAudioUrl
                             )
                         }
 
@@ -330,8 +331,9 @@ fun WordDetailScreen(
                                         }
                                     }
 
-                                    if (s.audioUrls.isNotEmpty()) {
-                                        AudioChip(url = s.audioUrls.first())
+                                    val senseAudio = s.audioUrls.firstOrNull()
+                                    if (!senseAudio.isNullOrBlank() && senseAudio != topAudioUrl) {
+                                        AudioChip(url = senseAudio, term = w.word.term)
                                     }
                                 }
 
@@ -512,15 +514,17 @@ fun PronunciationButton(
 ) {
     val context = LocalContext.current
     var isSpeaking by remember { mutableStateOf(false) }
+    var ttsReady by remember { mutableStateOf(false) }
     var tts: TextToSpeech? by remember { mutableStateOf(null) }
 
     DisposableEffect(context) {
-        val speech = TextToSpeech(context) { status ->
+        var speech: TextToSpeech? = null
+        speech = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                // speech ready
+                speech?.language = Locale.US
+                ttsReady = true
             }
         }
-        speech.language = Locale.US
         speech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) { isSpeaking = true }
             override fun onDone(utteranceId: String?) { isSpeaking = false }
@@ -528,6 +532,7 @@ fun PronunciationButton(
         })
         tts = speech
         onDispose {
+            ttsReady = false
             speech.stop()
             speech.shutdown()
         }
@@ -551,12 +556,14 @@ fun PronunciationButton(
                 player.setOnCompletionListener { isSpeaking = false }
                 player.setOnErrorListener { _, _, _ ->
                     mediaPrepared = false
+                    isSpeaking = false
                     true
                 }
                 player.prepareAsync()
                 mediaPlayer = player
             } catch (_: Exception) {
                 mediaPrepared = false
+                runCatching { player.release() }
             }
         }
         onDispose {
@@ -569,10 +576,18 @@ fun PronunciationButton(
         }
     }
 
+    fun speakFallback() {
+        if (ttsReady && term.isNotBlank()) {
+            tts?.speak(term, TextToSpeech.QUEUE_FLUSH, null, "keep_hub_pronounce")
+        }
+    }
+
     FilledTonalIconButton(
         onClick = {
             if (isSpeaking) {
-                runCatching { mediaPlayer?.pause() }
+                runCatching {
+                    if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                }
                 tts?.stop()
                 isSpeaking = false
             } else if (mediaPrepared && mediaPlayer != null) {
@@ -581,17 +596,17 @@ fun PronunciationButton(
                     mediaPlayer?.start()
                     isSpeaking = true
                 } catch (_: Exception) {
-                    tts?.speak(term, TextToSpeech.QUEUE_FLUSH, null, "keep_hub_pronounce")
+                    speakFallback()
                 }
             } else {
-                tts?.speak(term, TextToSpeech.QUEUE_FLUSH, null, "keep_hub_pronounce")
+                speakFallback()
             }
         },
         modifier = Modifier.size(48.dp)
     ) {
         Icon(
             imageVector = if (isSpeaking) Icons.Outlined.Pause else Icons.AutoMirrored.Outlined.VolumeUp,
-            contentDescription = "Pronounce $term",
+            contentDescription = "Pronounce ${term.ifBlank { "word" }}",
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(24.dp)
         )
@@ -599,8 +614,8 @@ fun PronunciationButton(
 }
 
 @Composable
-fun AudioChip(url: String) {
-    PronunciationButton(term = "", audioUrl = url)
+fun AudioChip(url: String, term: String = "") {
+    PronunciationButton(term = term, audioUrl = url)
 }
 
 data class DetailUi(

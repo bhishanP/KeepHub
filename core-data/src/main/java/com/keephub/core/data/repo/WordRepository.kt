@@ -426,10 +426,7 @@ class WordRepositoryImpl @Inject constructor(
     override suspend fun removeWordByTerm(term: String): Boolean = withContext(Dispatchers.IO) {
         val normalized = normalizer.normalizeForKey(term.trim())
         val existing = wordDao.findByNormalized(normalized) ?: return@withContext false
-        wordDao.delete(existing.id)
-        senseDao.deleteByWord(existing.id)
-        srsDao.deleteByWord(existing.id)
-        true
+        deleteWord(existing.id)
     }
 
     override suspend fun isWordSaved(term: String): Boolean = withContext(Dispatchers.IO) {

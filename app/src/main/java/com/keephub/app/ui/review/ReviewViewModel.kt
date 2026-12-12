@@ -40,7 +40,8 @@ data class ReviewUi(
     val dueCount: Int = 0,
     val isPractice: Boolean = false,
     val feedback: AnswerFeedback? = null,
-    val hasSavedStory: Boolean = false
+    val hasSavedStory: Boolean = false,
+    val isEvaluating: Boolean = false
 ) {
     enum class Stage { Idle, InProgress, Finished, Empty }
 }
@@ -281,13 +282,13 @@ class ReviewViewModel @Inject constructor(
 
     fun answerType(input: String) {
         val q = ui.value.current as? Question.TYPE ?: return
-        if (ui.value.feedback != null) return
+        if (ui.value.feedback != null || ui.value.isEvaluating) return
         evaluateAndRecordInput(q.wordId, QuizMode.TYPE, input, q.correctText, q.prompt, q.term, q.audioUrl)
     }
 
     fun answerCloze(input: String) {
         val q = ui.value.current as? Question.CLOZE ?: return
-        if (ui.value.feedback != null) return
+        if (ui.value.feedback != null || ui.value.isEvaluating) return
         evaluateAndRecordInput(q.wordId, QuizMode.CLOZE, input, q.correctText, q.prompt, q.term, q.audioUrl)
     }
 
@@ -317,47 +318,52 @@ class ReviewViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            var isAcceptable = false
-            var semanticNote: String? = null
-            var grade = 2
+            _ui.update { it.copy(isEvaluating = true) }
+            try {
+                var isAcceptable = false
+                var semanticNote: String? = null
+                var grade = 2
 
-            // Fast offline typo check via normalizer Levenshtein distance
-            if (normalizer.isMinorTypo(trimmed, correctText)) {
-                isAcceptable = true
-                semanticNote = "Close enough! Accepted as minor spelling typo."
-                grade = 4
-            } else {
-                // Check with Gemini if key is configured
-                val apiKey = settings.geminiApiKey.first()
-                if (apiKey.isNotBlank()) {
-                    val eval = runCatching {
-                        gemini.evaluateSemanticAnswer(
-                            apiKey = apiKey,
-                            targetTerm = correctText,
-                            targetDefinition = prompt,
-                            userTyped = trimmed
-                        )
-                    }.getOrNull()
+                // Fast offline typo check via normalizer Levenshtein distance
+                if (normalizer.isMinorTypo(trimmed, correctText)) {
+                    isAcceptable = true
+                    semanticNote = "Close enough! Accepted as minor spelling typo."
+                    grade = 4
+                } else {
+                    // Check with Gemini if key is configured
+                    val apiKey = settings.geminiApiKey.first()
+                    if (apiKey.isNotBlank()) {
+                        val eval = runCatching {
+                            gemini.evaluateSemanticAnswer(
+                                apiKey = apiKey,
+                                targetTerm = correctText,
+                                targetDefinition = prompt,
+                                userTyped = trimmed
+                            )
+                        }.getOrNull()
 
-                    if (eval != null && eval.isAcceptable) {
-                        isAcceptable = true
-                        semanticNote = if (eval.feedback.isNotBlank()) eval.feedback else "Accepted as a valid synonym!"
-                        grade = 4
+                        if (eval != null && eval.isAcceptable) {
+                            isAcceptable = true
+                            semanticNote = if (eval.feedback.isNotBlank()) eval.feedback else "Accepted as a valid synonym!"
+                            grade = 4
+                        }
                     }
                 }
-            }
 
-            recordAndShowFeedback(
-                wordId = wordId,
-                mode = mode,
-                correct = isAcceptable,
-                grade = if (isAcceptable) grade else 2,
-                userAnswer = trimmed,
-                correctAnswer = correctText,
-                term = term,
-                audioUrl = audioUrl,
-                semanticNote = semanticNote
-            )
+                recordAndShowFeedback(
+                    wordId = wordId,
+                    mode = mode,
+                    correct = isAcceptable,
+                    grade = if (isAcceptable) grade else 2,
+                    userAnswer = trimmed,
+                    correctAnswer = correctText,
+                    term = term,
+                    audioUrl = audioUrl,
+                    semanticNote = semanticNote
+                )
+            } finally {
+                _ui.update { it.copy(isEvaluating = false) }
+            }
         }
     }
 
@@ -415,6 +421,7 @@ class ReviewViewModel @Inject constructor(
                 correctCount = newCorrect,
                 elapsedMs = ui.value.elapsedMs + elapsed,
                 summary = collected.toList(),
+                isEvaluating = false,
                 feedback = AnswerFeedback(
                     correct = correct,
                     userAnswer = userAnswer,
@@ -517,6 +524,7 @@ class ReviewViewModel @Inject constructor(
 
     fun advanceAfterFeedback() {
         _explaining.value = false
+        _ui.update { it.copy(isEvaluating = false) }
         val nextIndex = ui.value.index + 1
         if (nextIndex >= questions.size) {
             _ui.value = ui.value.copy(

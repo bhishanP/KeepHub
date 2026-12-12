@@ -255,8 +255,9 @@ class GeminiApiServiceTest {
 
         val mockClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
-                // Verify x-goog-api-key header is set
+                // Verify x-goog-api-key header is set and API key is not leaked in URL query
                 assertEquals("test_key", chain.request().header("x-goog-api-key"))
+                assertNull(chain.request().url.queryParameter("key"))
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)

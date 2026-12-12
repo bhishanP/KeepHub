@@ -128,7 +128,7 @@ class GeminiApiService(
         jsonMime: Boolean
     ): RawCallResult {
         return try {
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
+            val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
             val payload = GeminiRequest(
                 contents = listOf(GeminiContent(parts = listOf(GeminiPart(prompt)))),
                 generationConfig = if (jsonMime) GeminiGenerationConfig("application/json") else null

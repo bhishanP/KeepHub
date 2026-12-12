@@ -442,8 +442,8 @@ private fun InProgressView(ui: ReviewUi, vm: ReviewViewModel) {
             Box(Modifier.padding(20.dp)) {
                 when (current) {
                     is Question.MCQ -> McqCard(current, ui.feedback) { vm.answerMcq(it) }
-                    is Question.TYPE -> TypeCard(current, ui.feedback, onSubmit = { vm.answerType(it) })
-                    is Question.CLOZE -> ClozeCard(current, ui.feedback, onSubmit = { vm.answerCloze(it) })
+                    is Question.TYPE -> TypeCard(current, ui.feedback, ui.isEvaluating, onSubmit = { vm.answerType(it) })
+                    is Question.CLOZE -> ClozeCard(current, ui.feedback, ui.isEvaluating, onSubmit = { vm.answerCloze(it) })
                     is Question.AUDIO -> AudioCard(current, ui.feedback) { vm.answerAudio(it) }
                 }
             }
@@ -669,6 +669,7 @@ private fun AudioCard(
 private fun TypeCard(
     q: Question.TYPE,
     feedback: AnswerFeedback?,
+    isEvaluating: Boolean = false,
     onSubmit: (String) -> Unit
 ) {
     var text by remember(q) { mutableStateOf("") }
@@ -734,7 +735,7 @@ private fun TypeCard(
             label = { Text("Your answer") },
             placeholder = { Text("Type the term here...") },
             singleLine = true,
-            enabled = feedback == null,
+            enabled = feedback == null && !isEvaluating,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
                 autoCorrectEnabled = false,
@@ -742,7 +743,7 @@ private fun TypeCard(
             ),
             keyboardActions = KeyboardActions(
                 onDone = {
-                    if (text.isNotBlank() && feedback == null) {
+                    if (text.isNotBlank() && feedback == null && !isEvaluating) {
                         onSubmit(text.trim())
                     }
                 }
@@ -762,16 +763,11 @@ private fun TypeCard(
         Spacer(Modifier.height(16.dp))
 
         if (feedback == null) {
-            Button(
-                onClick = { onSubmit(text.trim()) },
-                enabled = text.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Submit", fontWeight = FontWeight.SemiBold)
-            }
+            QuizSubmitButton(
+                isEvaluating = isEvaluating,
+                enabled = text.isNotBlank() && !isEvaluating,
+                onClick = { onSubmit(text.trim()) }
+            )
         }
     }
 }
@@ -781,6 +777,7 @@ private fun TypeCard(
 private fun ClozeCard(
     q: Question.CLOZE,
     feedback: AnswerFeedback?,
+    isEvaluating: Boolean = false,
     onSubmit: (String) -> Unit
 ) {
     var text by remember(q) { mutableStateOf("") }
@@ -894,7 +891,7 @@ private fun ClozeCard(
             label = { Text("Fill the blank") },
             placeholder = { Text("Type missing word...") },
             singleLine = true,
-            enabled = feedback == null,
+            enabled = feedback == null && !isEvaluating,
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.None,
                 autoCorrectEnabled = false,
@@ -902,7 +899,7 @@ private fun ClozeCard(
             ),
             keyboardActions = KeyboardActions(
                 onDone = {
-                    if (text.isNotBlank() && feedback == null) {
+                    if (text.isNotBlank() && feedback == null && !isEvaluating) {
                         onSubmit(text.trim())
                     }
                 }
@@ -922,16 +919,38 @@ private fun ClozeCard(
         Spacer(Modifier.height(16.dp))
 
         if (feedback == null) {
-            Button(
-                onClick = { onSubmit(text.trim()) },
-                enabled = text.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Submit", fontWeight = FontWeight.SemiBold)
-            }
+            QuizSubmitButton(
+                isEvaluating = isEvaluating,
+                enabled = text.isNotBlank() && !isEvaluating,
+                onClick = { onSubmit(text.trim()) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuizSubmitButton(
+    isEvaluating: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+    ) {
+        if (isEvaluating) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Checking...", fontWeight = FontWeight.SemiBold)
+        } else {
+            Text("Submit", fontWeight = FontWeight.SemiBold)
         }
     }
 }

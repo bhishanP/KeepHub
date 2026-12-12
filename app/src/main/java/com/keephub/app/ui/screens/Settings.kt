@@ -3,6 +3,7 @@ package com.keephub.app.ui.screens
 import android.content.Intent
 import android.provider.Settings as AndroidSettings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Visibility
@@ -66,6 +68,9 @@ fun SettingsScreen(
     val dailyAutoAdd by vm.dailyWordsAutoAdd.collectAsState(initial = true)
     val themeMode by vm.themeMode.collectAsState(initial = "system")
     val dynamicColor by vm.dynamicColor.collectAsState(initial = true)
+    val totalWordsCount by vm.totalWordsCount.collectAsState()
+    val difficultWordsCount by vm.difficultWordsCount.collectAsState()
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     val areNotificationsEnabled = remember(context) {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
@@ -645,6 +650,65 @@ fun SettingsScreen(
                     }
                 }
 
+                // --- Progress & Data ---
+                SettingsCategoryHeader("Progress & Data")
+                SettingsGroupSurface {
+                    Column(Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Vocabulary overview",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "$totalWordsCount ${if (totalWordsCount == 1) "word" else "words"} saved • $difficultWordsCount need extra practice",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+                        SettingsGroupDivider()
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Reset review progress",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Clears SRS intervals, streak, and review history; keeps saved words",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { showResetConfirm = true },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(start = 12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.RestartAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Reset", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+
                 // --- Translation (hidden if feature off) ---
                 AnimatedVisibility(visible = com.keephub.core.data.BuildConfig.ENABLE_TRANSLATION) {
                     val translationRequester = remember { BringIntoViewRequester() }
@@ -699,6 +763,39 @@ fun SettingsScreen(
                 Spacer(Modifier.height(32.dp))
             }
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Reset review progress?") },
+            text = {
+                Text("This clears spaced-repetition intervals, quiz history, and your study streak. Your saved words will remain intact.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirm = false
+                        vm.resetReviewProgress {
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Review progress has been reset.")
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
