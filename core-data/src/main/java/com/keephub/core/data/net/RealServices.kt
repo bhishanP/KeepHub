@@ -26,7 +26,9 @@ class FreeDictionaryApiService(
     )
     @Serializable private data class ApiMeaning(
         @SerialName("partOfSpeech") val pos: String? = null,
-        val definitions: List<ApiDefinition> = emptyList()
+        val definitions: List<ApiDefinition> = emptyList(),
+        val synonyms: List<String> = emptyList(),
+        val antonyms: List<String> = emptyList()
     )
     @Serializable private data class ApiPhonetic(
         val text: String? = null,
@@ -45,7 +47,7 @@ class FreeDictionaryApiService(
             if (!resp.isSuccessful) return@withContext DictionaryLookup()
             val body = resp.body.string()
             val entries = json.decodeFromString<List<ApiEntry>>(body)
-            val audio = entries.flatMap { it -> it.phonetics.mapNotNull { p -> p.audio?.takeIf { it.isNotBlank() } } }
+            val audio = entries.flatMap { it -> it.phonetics.mapNotNull { p -> p.audio?.takeIf { it.isNotBlank() } } }.distinct()
             val allSenses = entries.flatMap { entry ->
                 entry.meanings.flatMap { m ->
                     m.definitions.map { d ->
@@ -54,8 +56,8 @@ class FreeDictionaryApiService(
                             definition = d.definition,
                             ipa = entry.phonetics.firstOrNull { !it.text.isNullOrBlank() }?.text,
                             examples = listOfNotNull(d.example),
-                            synonyms = d.synonyms,
-                            antonyms = d.antonyms,
+                            synonyms = (d.synonyms + m.synonyms).distinct(),
+                            antonyms = (d.antonyms + m.antonyms).distinct(),
                             audioUrls = audio
                         )
                     }

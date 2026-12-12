@@ -264,18 +264,21 @@ class GeminiApiService(
         testConnectionDetailed(apiKey) is GeminiTestResult.Success
 
     /**
-     * Enriches a vocabulary term with context-aware sense, mnemonic, and modern examples.
+     * Enriches a vocabulary term with context-aware senses, mnemonic, and modern examples.
+     * When [dictionaryData] is provided, the LLM refines the fetched dictionary meanings
+     * while preserving all distinct senses, parts of speech, synonyms, and antonyms.
      */
     suspend fun enrichWord(
         apiKey: String,
         term: String,
         contextSentence: String? = null,
-        baseLang: String = "en"
+        baseLang: String = "en",
+        dictionaryData: DictionaryLookup? = null
     ): AiEnrichmentResult? = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
         if (cleanKey.isBlank() || term.isBlank()) return@withContext null
         try {
-            val prompt = buildPrompt(term, contextSentence, baseLang)
+            val prompt = buildPrompt(term, contextSentence, baseLang, dictionaryData)
             val rawText = callGemini(cleanKey, prompt, jsonMime = true) ?: return@withContext null
 
             val cleanJson = rawText
@@ -287,20 +290,23 @@ class GeminiApiService(
             val parsed = json.decodeFromString<AiWordSchema>(cleanJson)
             if (parsed.senses.isEmpty()) return@withContext null
 
+            val resolvedIpa = parsed.ipa?.takeIf { it.isNotBlank() } ?: dictionaryData?.ipa
+            val dictAudioUrls = dictionaryData?.senses?.flatMap { it.audioUrls }?.distinct().orEmpty()
+
             val senses = parsed.senses.map { s ->
                 LookupSense(
                     pos = s.pos,
                     definition = s.definition,
-                    ipa = parsed.ipa,
+                    ipa = resolvedIpa,
                     examples = s.examples,
                     synonyms = s.synonyms,
                     antonyms = s.antonyms,
-                    audioUrls = emptyList()
+                    audioUrls = dictAudioUrls
                 )
             }
 
             AiEnrichmentResult(
-                lookup = DictionaryLookup(senses = senses, ipa = parsed.ipa),
+                lookup = DictionaryLookup(senses = senses, ipa = resolvedIpa),
                 mnemonic = parsed.mnemonic
             )
         } catch (_: Exception) {
@@ -505,16 +511,52 @@ class GeminiApiService(
         }
     }
 
-    fun buildPrompt(term: String, contextSentence: String?, baseLang: String): String {
+    fun buildPrompt(
+        term: String,
+        contextSentence: String?,
+        baseLang: String,
+        dictionaryData: DictionaryLookup? = null
+    ): String {
         val contextClause = if (!contextSentence.isNullOrBlank()) {
-            "The learner encountered this word in this sentence: \"$contextSentence\". Prioritize this context for the primary sense."
+            "The learner encountered this word in this sentence: \"$contextSentence\". Prioritize this context first while keeping other valid senses."
         } else {
-            "Provide the most useful contemporary senses for language learners."
+            "Provide clear, useful contemporary senses for language learners."
         }
+
+        val dictSenses = dictionaryData?.senses.orEmpty().take(15)
+        val dictionaryClause = if (dictSenses.isNotEmpty()) {
+            val formattedEntries = dictSenses.mapIndexed { idx, s ->
+                val parts = buildList {
+                    add("${idx + 1}. [${s.pos ?: "unknown"}] ${s.definition}")
+                    if (s.examples.isNotEmpty()) add("Examples: ${s.examples.joinToString(" | ")}")
+                    if (s.synonyms.isNotEmpty()) add("Synonyms: ${s.synonyms.distinct().take(8).joinToString(", ")}")
+                    if (s.antonyms.isNotEmpty()) add("Antonyms: ${s.antonyms.distinct().take(8).joinToString(", ")}")
+                }
+                parts.joinToString("\n   ")
+            }.joinToString("\n")
+            """
+
+            Source Dictionary Data (IPA: ${dictionaryData?.ipa ?: "N/A"}):
+            $formattedEntries
+
+            Refinement Instructions:
+            - Use the Source Dictionary Data above as your factual basis.
+            - Refine the wording to be clear and learner-friendly while PRESERVING all distinct meanings and parts of speech from the dictionary entries (do not collapse multiple distinct meanings into only one).
+            - Ensure every sense has 1-2 natural, contemporary example sentences (retaining or improving dictionary examples).
+            - Preserve relevant synonyms and antonyms from the dictionary data and supplement where helpful.
+            """.trimIndent()
+        } else {
+            """
+
+            No entry was found in the fallback dictionary API. Provide all primary contemporary meanings and parts of speech (if the word functions as multiple parts of speech, include separate senses for each).
+            """.trimIndent()
+        }
+
         return """
             You are an expert lexicographer and language learning tutor.
             Analyze the vocabulary word: "$term" (language: $baseLang).
             $contextClause
+            $dictionaryClause
 
             Output strict JSON matching this exact schema:
             {

@@ -1,5 +1,7 @@
 package com.keephub.core.data.net
 
+import com.keephub.core.data.repo.DictionaryLookup
+import com.keephub.core.data.repo.LookupSense
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.*
@@ -439,5 +441,99 @@ class GeminiApiServiceTest {
             assertTrue("Prompt missing $w", capturedPrompt.contains(w))
             assertTrue("Story missing $w", story.contains(w))
         }
+    }
+
+    @Test
+    fun testBuildPromptIncludesDictionaryApiSourceData() {
+        val service = GeminiApiService(OkHttpClient(), json)
+        val dictLookup = DictionaryLookup(
+            ipa = "/rʌn/",
+            senses = listOf(
+                LookupSense(
+                    pos = "verb",
+                    definition = "To move swiftly on foot.",
+                    examples = listOf("They run every morning."),
+                    synonyms = listOf("sprint", "dash"),
+                    antonyms = listOf("walk")
+                ),
+                LookupSense(
+                    pos = "noun",
+                    definition = "An act or spell of running.",
+                    examples = listOf("She went for a morning run."),
+                    synonyms = listOf("jog"),
+                    antonyms = emptyList()
+                )
+            )
+        )
+
+        val prompt = service.buildPrompt("run", null, "en", dictionaryData = dictLookup)
+
+        assertTrue(prompt.contains("Source Dictionary Data"))
+        assertTrue(prompt.contains("To move swiftly on foot."))
+        assertTrue(prompt.contains("An act or spell of running."))
+        assertTrue(prompt.contains("sprint, dash"))
+        assertTrue(prompt.contains("PRESERVING all distinct meanings"))
+    }
+
+    @Test
+    fun testEnrichWordRefinesDictionaryDataAndPreservesAudioAndMultipleSenses() = runBlocking {
+        val dictLookup = DictionaryLookup(
+            ipa = "/ˈstʌdi/",
+            senses = listOf(
+                LookupSense(
+                    pos = "verb",
+                    definition = "Devote time to acquiring knowledge.",
+                    audioUrls = listOf("https://audio.example/study.mp3")
+                ),
+                LookupSense(
+                    pos = "noun",
+                    definition = "A room used for reading and writing.",
+                    audioUrls = listOf("https://audio.example/study.mp3")
+                )
+            )
+        )
+
+        val fakeResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      {
+                        "text": "{\"ipa\": \"/ˈstʌdi/\", \"mnemonic\": \"Students study in a quiet study.\", \"senses\": [{\"pos\": \"verb\", \"definition\": \"To spend time learning about a subject.\", \"examples\": [\"I study vocabulary daily.\"], \"synonyms\": [\"learn\"], \"antonyms\": [\"ignore\"]}, {\"pos\": \"noun\", \"definition\": \"A quiet room for reading or working.\", \"examples\": [\"Books filled his private study.\"], \"synonyms\": [\"office\"], \"antonyms\": []}]}"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        var capturedBody = ""
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val buffer = okio.Buffer()
+                chain.request().body?.writeTo(buffer)
+                capturedBody = buffer.readUtf8()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(fakeResponse.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val service = GeminiApiService(mockClient, json)
+        val result = service.enrichWord("valid_key", "study", dictionaryData = dictLookup)
+
+        assertNotNull(result)
+        assertTrue(capturedBody.contains("Devote time to acquiring knowledge."))
+        assertEquals(2, result!!.lookup.senses.size)
+        assertEquals("verb", result.lookup.senses[0].pos)
+        assertEquals("noun", result.lookup.senses[1].pos)
+        assertEquals(listOf("https://audio.example/study.mp3"), result.lookup.senses[0].audioUrls)
+        assertEquals("Students study in a quiet study.", result.mnemonic)
     }
 }

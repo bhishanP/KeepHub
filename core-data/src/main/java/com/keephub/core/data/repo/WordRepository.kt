@@ -173,19 +173,25 @@ class WordRepositoryImpl @Inject constructor(
             senseDao.deleteByWord(wordId)
         }
 
-        // dictionary / AI enrichment
+        // dictionary-first -> LLM-refined enrichment
         if (senseDao.countForWord(wordId) == 0) {
+            // Step 1: Always fetch Free Dictionary API data first as the authoritative basis
+            val dictLookup = runCatching { dict.lookup(word.term, word.baseLang) }.getOrNull()
+            val hasDictSenses = dictLookup != null && dictLookup.senses.isNotEmpty()
+            val dictAudioUrls = dictLookup?.senses?.flatMap { it.audioUrls }?.distinct().orEmpty()
+
             val geminiKey = runCatching { settings.geminiApiKey.first() }.getOrDefault("")
             var enrichedWithAi = false
 
-            // Tier 1: Gemini AI enrichment if BYOK key is configured
+            // Step 2: When Gemini API key is available, refine the dictionary entries (or generate if dict API had no entry)
             if (geminiKey.isNotBlank()) {
                 val aiResult = runCatching {
                     gemini.enrichWord(
                         apiKey = geminiKey,
                         term = word.term,
                         contextSentence = word.notes,
-                        baseLang = word.baseLang
+                        baseLang = word.baseLang,
+                        dictionaryData = if (hasDictSenses) dictLookup else null
                     )
                 }.getOrNull()
 
@@ -195,11 +201,11 @@ class WordRepositoryImpl @Inject constructor(
                             wordId = wordId,
                             pos = it.pos,
                             definition = it.definition,
-                            ipa = it.ipa,
+                            ipa = it.ipa ?: dictLookup?.ipa,
                             examples = it.examples,
                             synonyms = it.synonyms,
                             antonyms = it.antonyms,
-                            audioUrls = emptyList()
+                            audioUrls = it.audioUrls.ifEmpty { dictAudioUrls }
                         )
                     }
                     senseDao.insertAll(senses)
@@ -212,25 +218,22 @@ class WordRepositoryImpl @Inject constructor(
                 }
             }
 
-            // Tier 2: Standard FreeDictionaryApi fallback
-            if (!enrichedWithAi) {
-                val look = runCatching { dict.lookup(word.term, word.baseLang) }.getOrNull()
-                if (look != null && look.senses.isNotEmpty()) {
-                    val senses = look.senses.map {
-                        SenseEntity(
-                            wordId = wordId,
-                            pos = it.pos,
-                            definition = it.definition,
-                            ipa = it.ipa ?: look.ipa,
-                            examples = it.examples,
-                            synonyms = it.synonyms,
-                            antonyms = it.antonyms,
-                            audioUrls = it.audioUrls
-                        )
-                    }
-                    senseDao.insertAll(senses)
-                    changed = true
+            // Step 3: Fallback to raw Dictionary API senses when AI is off or unavailable
+            if (!enrichedWithAi && dictLookup != null && dictLookup.senses.isNotEmpty()) {
+                val senses = dictLookup.senses.map {
+                    SenseEntity(
+                        wordId = wordId,
+                        pos = it.pos,
+                        definition = it.definition,
+                        ipa = it.ipa ?: dictLookup.ipa,
+                        examples = it.examples,
+                        synonyms = it.synonyms,
+                        antonyms = it.antonyms,
+                        audioUrls = it.audioUrls
+                    )
                 }
+                senseDao.insertAll(senses)
+                changed = true
             }
         }
         // translation
