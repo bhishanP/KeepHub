@@ -56,6 +56,12 @@ class GeminiApiService(
     private data class GeminiPart(val text: String)
 
     @Serializable
+    private data class GeminiResponsePart(
+        val text: String = "",
+        val thought: Boolean = false
+    )
+
+    @Serializable
     private data class GeminiContent(val parts: List<GeminiPart>)
 
     @Serializable
@@ -70,7 +76,7 @@ class GeminiApiService(
     )
 
     @Serializable
-    private data class CandidateContent(val parts: List<GeminiPart> = emptyList())
+    private data class CandidateContent(val parts: List<GeminiResponsePart> = emptyList())
 
     @Serializable
     private data class Candidate(val content: CandidateContent? = null)
@@ -141,8 +147,11 @@ class GeminiApiService(
                     return RawCallResult.HttpError(resp.code, bodyString)
                 }
                 val geminiResp = json.decodeFromString<GeminiResponse>(bodyString)
-                val text = geminiResp.candidates.firstOrNull()?.content?.parts?.firstOrNull()?.text?.trim()
-                if (!text.isNullOrBlank()) {
+                val parts = geminiResp.candidates.firstOrNull()?.content?.parts.orEmpty()
+                val contentParts = parts.filter { !it.thought && it.text.isNotBlank() }
+                    .ifEmpty { parts.filter { it.text.isNotBlank() } }
+                val text = contentParts.joinToString("") { it.text }.trim()
+                if (text.isNotBlank()) {
                     RawCallResult.Success(text)
                 } else {
                     RawCallResult.HttpError(resp.code, "Empty candidate content in Gemini response")
@@ -371,26 +380,55 @@ class GeminiApiService(
     }
 
     /**
-     * Generates a 100-150 word micro-story incorporating the given vocabulary terms.
+     * Generates a cohesive story incorporating all given vocabulary terms.
      */
     suspend fun generateStory(
         apiKey: String,
         words: List<String>
     ): String? = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
-        if (cleanKey.isBlank() || words.isEmpty()) return@withContext null
-        val wordList = words.distinct().take(10).joinToString(", ")
+        val distinctWords = words.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanKey.isBlank() || distinctWords.isEmpty()) return@withContext null
+
+        val wordList = distinctWords.joinToString(", ")
+        val minLength = (distinctWords.size * 12).coerceIn(100, 400)
+        val maxLength = (distinctWords.size * 20).coerceIn(150, 650)
         val prompt = """
             You are a creative writer and language learning coach.
-            Write an engaging, cohesive, modern 100-140 word micro-story that naturally uses these vocabulary words: [$wordList].
-            
+            Write an engaging, cohesive, modern story ($minLength-$maxLength words) that naturally uses EVERY SINGLE ONE of these ${distinctWords.size} vocabulary words: [$wordList].
+
             Guidelines:
+            - You MUST include all ${distinctWords.size} target vocabulary words listed above without skipping or omitting any.
             - Format each target vocabulary word in **bold** (e.g. **ephemeral**).
             - Keep the tone entertaining, clear, and easy to follow (CEFR B2).
             - End with a single-sentence takeaway or moral.
             Output only the story text and moral.
         """.trimIndent()
-        callGemini(cleanKey, prompt, jsonMime = false)
+        val initialStory = callGemini(cleanKey, prompt, jsonMime = false) ?: return@withContext null
+
+        val missing = findMissingStoryWords(initialStory, distinctWords)
+        if (missing.isEmpty()) return@withContext initialStory
+
+        val revisionPrompt = """
+            You wrote this vocabulary story:
+            "$initialStory"
+
+            It missed the following required target vocabulary words: [${missing.joinToString(", ")}].
+            Rewrite and expand the story smoothly so that EVERY SINGLE ONE of the ${distinctWords.size} target vocabulary words ([$wordList]) is naturally used in the text and formatted in **bold**.
+            Keep the engaging tone and single-sentence takeaway/moral at the end. Output only the complete updated story and moral.
+        """.trimIndent()
+        val revised = callGemini(cleanKey, revisionPrompt, jsonMime = false)
+        if (!revised.isNullOrBlank()) revised else initialStory
+    }
+
+    internal fun findMissingStoryWords(story: String, targetWords: List<String>): List<String> {
+        val lowerStory = story.lowercase()
+        return targetWords.filter { word ->
+            val clean = word.trim().lowercase()
+            if (clean.isBlank()) return@filter false
+            val stem = if (clean.length >= 5) clean.dropLast(1) else clean
+            !lowerStory.contains(clean) && !lowerStory.contains(stem)
+        }
     }
 
     @Serializable

@@ -1281,6 +1281,7 @@ private fun StoryBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 32.dp)
                 .verticalScroll(rememberScrollState())
@@ -1339,7 +1340,7 @@ private fun StoryBottomSheet(
                 }
                 is StoryUiState.Success -> {
                     Text(
-                        text = "Featured Vocabulary:",
+                        text = "Featured Vocabulary (${state.words.size}):",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

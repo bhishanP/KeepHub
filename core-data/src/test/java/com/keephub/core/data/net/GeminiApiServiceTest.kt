@@ -391,4 +391,53 @@ class GeminiApiServiceTest {
         assertEquals("adjective", result?.first()?.pos)
         assertEquals("Expressed clearly; easy to understand.", result?.first()?.definition)
     }
+
+    @Test
+    fun testGenerateStoryIncludesAll16WordsAndJoinsContentParts() = runBlocking {
+        val words = (1..16).map { "vocabword$it" }
+        var capturedPrompt = ""
+        val part1 = words.take(8).joinToString(" ") { "**$it**" }
+        val part2 = words.drop(8).joinToString(" ") { "**$it**" }
+
+        val fakeResponse = """
+            {
+              "candidates": [
+                {
+                  "content": {
+                    "parts": [
+                      { "text": "internal reasoning", "thought": true },
+                      { "text": "$part1 " },
+                      { "text": "$part2." }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val buffer = okio.Buffer()
+                chain.request().body?.writeTo(buffer)
+                capturedPrompt = buffer.readUtf8()
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(fakeResponse.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val service = GeminiApiService(mockClient, json)
+        val story = service.generateStory(apiKey = "valid_key", words = words)
+
+        assertNotNull(story)
+        assertFalse(story!!.contains("internal reasoning"))
+        for (w in words) {
+            assertTrue("Prompt missing $w", capturedPrompt.contains(w))
+            assertTrue("Story missing $w", story.contains(w))
+        }
+    }
 }
