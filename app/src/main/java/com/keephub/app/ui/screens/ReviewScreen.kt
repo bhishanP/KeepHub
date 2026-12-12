@@ -684,9 +684,10 @@ private fun TypeCard(
 
         // Smart Hint Chip
         val hintClue = remember(q) {
-            val letters = "${q.correctText.first().uppercase()}${q.correctText.drop(1).map { if (it == ' ' || it == '-') it else '_' }.joinToString(" ")}"
-            val posStr = q.pos?.let { "[${it.uppercase()}] " } ?: ""
-            "$posStr$letters"
+            val first = q.correctText.firstOrNull()?.uppercase() ?: ""
+            val rest = q.correctText.drop(1).map { if (it == ' ' || it == '-') it else '_' }.joinToString(" ")
+            val posStr = q.pos?.takeIf { it.isNotBlank() }?.let { "[${it.uppercase()}] " } ?: ""
+            "$posStr$first $rest".trim()
         }
 
         if (!showHint && feedback == null) {
@@ -793,11 +794,19 @@ private fun ClozeCard(
             color = MaterialTheme.colorScheme.onSurface
         )
 
-        // Smart Hint Chip
-        val hintClue = remember(q) {
-            val letters = "${q.correctText.first().uppercase()}${q.correctText.drop(1).map { if (it == ' ' || it == '-') it else '_' }.joinToString(" ")}"
-            val posStr = q.pos?.let { "[${it.uppercase()}] " } ?: ""
-            "$posStr$letters"
+        // Smart Hint Chip with Definition + POS + Letter clue
+        val maskedDefinition = remember(q) {
+            if (q.definition.isBlank() || q.prompt.contains(q.definition)) ""
+            else if (q.term.isNotBlank()) q.definition.replace(q.term, "____", ignoreCase = true)
+            else q.definition
+        }
+        val posLabel = remember(q) {
+            q.pos?.trim()?.takeIf { it.isNotBlank() }?.uppercase()
+        }
+        val letterClue = remember(q) {
+            val first = q.correctText.firstOrNull()?.uppercase() ?: ""
+            val rest = q.correctText.drop(1).map { if (it == ' ' || it == '-') it else '_' }.joinToString(" ")
+            "$first $rest".trim()
         }
 
         if (!showHint && feedback == null) {
@@ -811,22 +820,63 @@ private fun ClozeCard(
                         tint = MaterialTheme.colorScheme.tertiary
                     )
                 },
-                label = { Text("Need a hint?", style = MaterialTheme.typography.labelSmall) },
+                label = {
+                    Text(
+                        text = if (maskedDefinition.isNotBlank()) "Need a hint? (Show definition)" else "Need a hint?",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
                 modifier = Modifier.padding(top = 8.dp)
             )
         } else if (showHint) {
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
-                modifier = Modifier.padding(top = 8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
             ) {
-                Text(
-                    text = "Hint: $hintClue",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lightbulb,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        val headerText = buildString {
+                            append(if (maskedDefinition.isNotBlank()) "Definition" else "Hint")
+                            if (posLabel != null) append(" • $posLabel")
+                        }
+                        Text(
+                            text = headerText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    if (maskedDefinition.isNotBlank()) {
+                        Text(
+                            text = maskedDefinition,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                    if (letterClue.isNotBlank()) {
+                        Text(
+                            text = "Letters: $letterClue",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
             }
         }
 

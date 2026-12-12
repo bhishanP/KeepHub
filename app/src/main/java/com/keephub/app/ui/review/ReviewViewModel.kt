@@ -183,18 +183,30 @@ class ReviewViewModel @Inject constructor(
                     )
                 }
                 QuizMode.CLOZE -> {
-                    val blankPrompt = if (sentence.contains(term, ignoreCase = true)) {
-                        sentence.replace(term, "____", ignoreCase = true)
+                    val clozeSense = details.senses.firstOrNull { s ->
+                        s.examples.any { it.contains(term, ignoreCase = true) }
+                    } ?: details.senses.firstOrNull { it.examples.isNotEmpty() }
+                        ?: details.senses.firstOrNull()
+                    val clozeDef = clozeSense?.definition ?: def
+                    val clozePos = clozeSense?.pos ?: pos
+                    val clozeSentence = clozeSense?.examples?.firstOrNull { it.contains(term, ignoreCase = true) }
+                        ?: clozeSense?.examples?.firstOrNull()
+                        ?: examples.firstOrNull()
+                    val blankPrompt = if (!clozeSentence.isNullOrBlank() && clozeSentence.contains(term, ignoreCase = true)) {
+                        clozeSentence.replace(term, "____", ignoreCase = true)
+                    } else if (!clozeSentence.isNullOrBlank()) {
+                        clozeSentence
                     } else {
-                        "Complete the sentence:\n\"____: $def\""
+                        "Complete the sentence:\n\"____: $clozeDef\""
                     }
                     out += Question.CLOZE(
                         wordId = id,
                         prompt = blankPrompt,
                         term = term,
                         audioUrl = audioUrl,
-                        pos = pos,
-                        correctText = term
+                        pos = clozePos,
+                        correctText = term,
+                        definition = clozeDef
                     )
                 }
                 QuizMode.AUDIO -> {

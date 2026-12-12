@@ -33,7 +33,8 @@ sealed class Question(
         override val term: String,
         override val audioUrl: String? = null,
         override val pos: String? = null,
-        val correctText: String
+        val correctText: String,
+        val definition: String = ""
     ) : Question(wordId, prompt, term, audioUrl, pos)
 
     data class AUDIO(
