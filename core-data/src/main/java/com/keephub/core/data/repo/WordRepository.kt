@@ -9,11 +9,14 @@ import com.keephub.core.data.util.WordNormalizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.time.LocalDate
 import com.keephub.core.data.srs.SrsEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.keephub.core.data.db.dao.WordWithDetails
 import kotlinx.coroutines.flow.firstOrNull
@@ -105,6 +108,8 @@ class WordRepositoryImpl @Inject constructor(
     private val json: Json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 ) : WordRepository {
 
+    private val enrichLocks = ConcurrentHashMap<Long, Mutex>()
+
     override fun observeAll() = wordDao.observeAll()
     override fun observeWord(id: Long) = wordDao.observeWord(id)
     override fun observeReviewTimestamps(): Flow<List<Instant>> = quizResultDao.observeReviewTimestamps()
@@ -166,89 +171,92 @@ class WordRepositoryImpl @Inject constructor(
     }
 
     override suspend fun ensureEnriched(wordId: Long, targetLang: String, forceRefresh: Boolean): Boolean = withContext(Dispatchers.IO) {
-        val word = wordDao.findById(wordId) ?: return@withContext false
-        var changed = false
+        val lock = enrichLocks.computeIfAbsent(wordId) { Mutex() }
+        lock.withLock {
+            val word = wordDao.findById(wordId) ?: return@withContext false
+            var changed = false
 
-        if (forceRefresh) {
-            senseDao.deleteByWord(wordId)
-        }
+            if (forceRefresh) {
+                senseDao.deleteByWord(wordId)
+            }
 
-        // dictionary-first -> LLM-refined enrichment
-        if (senseDao.countForWord(wordId) == 0) {
-            // Step 1: Always fetch Free Dictionary API data first as the authoritative basis
-            val dictLookup = runCatching { dict.lookup(word.term, word.baseLang) }.getOrNull()
-            val hasDictSenses = dictLookup != null && dictLookup.senses.isNotEmpty()
-            val dictAudioUrls = dictLookup?.senses?.flatMap { it.audioUrls }?.distinct().orEmpty()
+            // dictionary-first -> LLM-refined enrichment
+            if (senseDao.countForWord(wordId) == 0) {
+                // Step 1: Always fetch Free Dictionary API data first as the authoritative basis
+                val dictLookup = runCatching { dict.lookup(word.term, word.baseLang) }.getOrNull()
+                val hasDictSenses = dictLookup != null && dictLookup.senses.isNotEmpty()
+                val dictAudioUrls = dictLookup?.senses?.flatMap { it.audioUrls }?.distinct().orEmpty()
 
-            val geminiKey = runCatching { settings.geminiApiKey.first() }.getOrDefault("")
-            var enrichedWithAi = false
+                val geminiKey = runCatching { settings.geminiApiKey.first() }.getOrDefault("")
+                var enrichedWithAi = false
 
-            // Step 2: When Gemini API key is available, refine the dictionary entries (or generate if dict API had no entry)
-            if (geminiKey.isNotBlank()) {
-                val aiResult = runCatching {
-                    gemini.enrichWord(
-                        apiKey = geminiKey,
-                        term = word.term,
-                        contextSentence = word.notes,
-                        baseLang = word.baseLang,
-                        dictionaryData = if (hasDictSenses) dictLookup else null
-                    )
-                }.getOrNull()
+                // Step 2: When Gemini API key is available, refine the dictionary entries (or generate if dict API had no entry)
+                if (geminiKey.isNotBlank()) {
+                    val aiResult = runCatching {
+                        gemini.enrichWord(
+                            apiKey = geminiKey,
+                            term = word.term,
+                            contextSentence = word.notes,
+                            baseLang = word.baseLang,
+                            dictionaryData = if (hasDictSenses) dictLookup else null
+                        )
+                    }.getOrNull()
 
-                if (aiResult != null && aiResult.lookup.senses.isNotEmpty()) {
-                    val senses = aiResult.lookup.senses.map {
+                    if (aiResult != null && aiResult.lookup.senses.isNotEmpty()) {
+                        val senses = aiResult.lookup.senses.map {
+                            SenseEntity(
+                                wordId = wordId,
+                                pos = it.pos,
+                                definition = it.definition,
+                                ipa = it.ipa ?: dictLookup?.ipa,
+                                examples = it.examples,
+                                synonyms = it.synonyms,
+                                antonyms = it.antonyms,
+                                audioUrls = it.audioUrls.ifEmpty { dictAudioUrls }
+                            )
+                        }
+                        senseDao.insertAll(senses)
+
+                        if ((word.notes.isNullOrBlank() || word.notes.startsWith("💡 Mnemonic:")) && !aiResult.mnemonic.isNullOrBlank()) {
+                            wordDao.update(word.copy(notes = "💡 Mnemonic: ${aiResult.mnemonic}", updatedAt = Instant.now()))
+                        }
+                        changed = true
+                        enrichedWithAi = true
+                    }
+                }
+
+                // Step 3: Fallback to raw Dictionary API senses when AI is off or unavailable
+                if (!enrichedWithAi && dictLookup != null && dictLookup.senses.isNotEmpty()) {
+                    val senses = dictLookup.senses.map {
                         SenseEntity(
                             wordId = wordId,
                             pos = it.pos,
                             definition = it.definition,
-                            ipa = it.ipa ?: dictLookup?.ipa,
+                            ipa = it.ipa ?: dictLookup.ipa,
                             examples = it.examples,
                             synonyms = it.synonyms,
                             antonyms = it.antonyms,
-                            audioUrls = it.audioUrls.ifEmpty { dictAudioUrls }
+                            audioUrls = it.audioUrls
                         )
                     }
                     senseDao.insertAll(senses)
-
-                    if (word.notes.isNullOrBlank() && !aiResult.mnemonic.isNullOrBlank()) {
-                        wordDao.update(word.copy(notes = "💡 Mnemonic: ${aiResult.mnemonic}", updatedAt = Instant.now()))
-                    }
                     changed = true
-                    enrichedWithAi = true
                 }
             }
+            // translation
+            if (com.keephub.core.data.BuildConfig.ENABLE_TRANSLATION && targetLang.isNotBlank()) {
+                val translated = runCatching { translator.translate(word.term, targetLang, word.baseLang) }
+                    .onFailure { Log.e("KeepHub", "translate failed", it) }
+                    .getOrNull()
+                Log.i("KeepHub", "translated='$translated' lang=$targetLang")
 
-            // Step 3: Fallback to raw Dictionary API senses when AI is off or unavailable
-            if (!enrichedWithAi && dictLookup != null && dictLookup.senses.isNotEmpty()) {
-                val senses = dictLookup.senses.map {
-                    SenseEntity(
-                        wordId = wordId,
-                        pos = it.pos,
-                        definition = it.definition,
-                        ipa = it.ipa ?: dictLookup.ipa,
-                        examples = it.examples,
-                        synonyms = it.synonyms,
-                        antonyms = it.antonyms,
-                        audioUrls = it.audioUrls
-                    )
+                if (!translated.isNullOrBlank()) {
+                    translationDao.upsertAll(listOf(TranslationEntity(wordId = wordId, languageCode = targetLang, text = translated)))
+                    changed = true
                 }
-                senseDao.insertAll(senses)
-                changed = true
             }
+            changed
         }
-        // translation
-        if (com.keephub.core.data.BuildConfig.ENABLE_TRANSLATION && targetLang.isNotBlank()) {
-            val translated = runCatching { translator.translate(word.term, targetLang, word.baseLang) }
-                .onFailure { Log.e("KeepHub", "translate failed", it) }
-                .getOrNull()
-            Log.i("KeepHub", "translated='$translated' lang=$targetLang")
-
-            if (!translated.isNullOrBlank()) {
-                translationDao.upsertAll(listOf(TranslationEntity(wordId = wordId, languageCode = targetLang, text = translated)))
-                changed = true
-            }
-        }
-        changed
     }
 
     override suspend fun generateDailyQueue(targetSize: Int, today: LocalDate): List<Long> = withContext(Dispatchers.IO) {

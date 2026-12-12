@@ -40,8 +40,10 @@ import com.keephub.core.data.repo.WordRepository
 import com.keephub.core.data.settings.SettingsStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -620,6 +622,7 @@ class WordDetailViewModel @Inject constructor(
     private val _loading = MutableStateFlow(false)
     private val _error = MutableStateFlow<String?>(null)
     private val _deleted = MutableStateFlow(false)
+    private var autoEnrichedForId: Long? = null
 
     val deleted: StateFlow<Boolean> = _deleted.asStateFlow()
 
@@ -634,7 +637,34 @@ class WordDetailViewModel @Inject constructor(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), DetailUi())
 
     fun setId(wordId: Long) {
+        if (wordId <= 0) return
         id.value = wordId
+        if (autoEnrichedForId != wordId) {
+            autoEnrichedForId = wordId
+            autoEnrichIfNeeded(wordId)
+        }
+    }
+
+    private fun autoEnrichIfNeeded(wordId: Long) {
+        _loading.value = true
+        _error.value = null
+        viewModelScope.launch {
+            try {
+                val existing = repo.getDetails(wordId)
+                if (existing != null && existing.senses.isNotEmpty()) {
+                    return@launch
+                }
+                val lang = settings.translationLang.first()
+                withContext(NonCancellable) {
+                    repo.ensureEnriched(wordId, lang, forceRefresh = false)
+                }
+                refreshTrigger.value++
+            } catch (e: Exception) {
+                _error.value = e.message ?: "Failed to fetch definitions"
+            } finally {
+                _loading.value = false
+            }
+        }
     }
 
     fun enrichNow() {
@@ -645,7 +675,9 @@ class WordDetailViewModel @Inject constructor(
             _error.value = null
             try {
                 val lang = settings.translationLang.first()
-                repo.ensureEnriched(wordId, lang, forceRefresh = true)
+                withContext(NonCancellable) {
+                    repo.ensureEnriched(wordId, lang, forceRefresh = true)
+                }
                 refreshTrigger.value++
             } catch (e: Exception) {
                 _error.value = e.message ?: "Failed to refresh"
