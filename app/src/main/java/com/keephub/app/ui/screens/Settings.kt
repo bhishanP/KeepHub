@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Notifications
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.keephub.app.BuildConfig
 import com.keephub.core.data.net.GeminiTestResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -71,6 +73,7 @@ fun SettingsScreen(
     val totalWordsCount by vm.totalWordsCount.collectAsState()
     val difficultWordsCount by vm.difficultWordsCount.collectAsState()
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     val areNotificationsEnabled = remember(context) {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
@@ -759,10 +762,83 @@ fun SettingsScreen(
                     }
                 }
 
+                // --- About & Privacy ---
+                SettingsCategoryHeader("About & Privacy")
+                SettingsGroupSurface {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPrivacyDialog = true }
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Data & privacy",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Local-first storage; optional dictionary & BYOK AI lookups",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = "View data and privacy details",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 12.dp)
+                        )
+                    }
+
+                    SettingsGroupDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Version",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
                 Spacer(Modifier.navigationBarsPadding())
                 Spacer(Modifier.height(32.dp))
             }
         }
+    }
+
+    if (showPrivacyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyDialog = false },
+            title = { Text("Data & Privacy") },
+            text = {
+                Text(
+                    "• Local storage: Your saved words, review progress, and study history stay on your device.\n\n" +
+                        "• Dictionary lookups: When enriching words, KeepHub fetches definitions from Free Dictionary API (api.dictionaryapi.dev).\n\n" +
+                        "• Optional AI features: If you add a Gemini API key, requests are sent directly from your device to Google's Gemini API using your key. Your key is stored locally and excluded from cloud backups.\n\n" +
+                        "• No ads, analytics, or third-party tracking SDKs."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showPrivacyDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     if (showResetConfirm) {
