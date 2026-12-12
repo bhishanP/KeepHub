@@ -53,6 +53,9 @@ class ReviewViewModel @Inject constructor(
     private val _explaining = MutableStateFlow(false)
     val explaining: StateFlow<Boolean> = _explaining.asStateFlow()
 
+    private val _explainingHistoryKeys = MutableStateFlow<Set<String>>(emptySet())
+    val explainingHistoryKeys: StateFlow<Set<String>> = _explainingHistoryKeys.asStateFlow()
+
     private val _storyState = MutableStateFlow<StoryUiState>(StoryUiState.Idle)
     val storyState: StateFlow<StoryUiState> = _storyState.asStateFlow()
 
@@ -422,14 +425,16 @@ class ReviewViewModel @Inject constructor(
                         contextSentence = cur.prompt
                     )
                     if (!explanation.isNullOrBlank()) {
-                        _ui.update { it.copy(feedback = fb.copy(explanation = explanation)) }
+                        if (ui.value.current?.wordId == cur.wordId && ui.value.feedback != null) {
+                            _ui.update { it.copy(feedback = it.feedback?.copy(explanation = explanation)) }
+                        }
                         val idx = collected.indexOfLast { it.wordId == cur.wordId }
                         if (idx >= 0) {
                             collected[idx] = collected[idx].copy(explanation = explanation)
                             _ui.update { it.copy(summary = collected.toList()) }
                         }
                         currentSessionId?.let { sId ->
-                            repo.updateSessionItemExplanation(sId, cur.wordId, explanation)
+                            repo.updateSessionItemExplanation(sId, cur.wordId, explanation, itemIndex = idx.takeIf { it >= 0 })
                         }
                     }
                 }
@@ -471,6 +476,7 @@ class ReviewViewModel @Inject constructor(
     }
 
     fun advanceAfterFeedback() {
+        _explaining.value = false
         val nextIndex = ui.value.index + 1
         if (nextIndex >= questions.size) {
             _ui.value = ui.value.copy(
@@ -531,9 +537,12 @@ class ReviewViewModel @Inject constructor(
         _selectedHistorySession.value = null
     }
 
-    fun requestExplanationForHistoryItem(sessionId: Long, item: SessionReviewItem) {
+    fun requestExplanationForHistoryItem(sessionId: Long, itemIndex: Int, item: SessionReviewItem) {
+        val key = historyItemKey(sessionId, itemIndex)
+        if (key in _explainingHistoryKeys.value || !item.explanation.isNullOrBlank()) return
+
         viewModelScope.launch {
-            _explaining.value = true
+            _explainingHistoryKeys.update { it + key }
             try {
                 val apiKey = settings.geminiApiKey.first()
                 if (apiKey.isNotBlank()) {
@@ -545,11 +554,11 @@ class ReviewViewModel @Inject constructor(
                         contextSentence = item.prompt
                     )
                     if (!explanation.isNullOrBlank()) {
-                        repo.updateSessionItemExplanation(sessionId, item.wordId, explanation)
+                        repo.updateSessionItemExplanation(sessionId, item.wordId, explanation, itemIndex = itemIndex)
                         _selectedHistorySession.update { current ->
                             if (current?.id == sessionId) {
-                                val updated = current.items.map {
-                                    if (it.wordId == item.wordId) it.copy(explanation = explanation) else it
+                                val updated = current.items.mapIndexed { idx, existingItem ->
+                                    if (idx == itemIndex) existingItem.copy(explanation = explanation) else existingItem
                                 }
                                 current.copy(items = updated)
                             } else current
@@ -558,7 +567,7 @@ class ReviewViewModel @Inject constructor(
                 }
             } catch (_: Exception) {
             } finally {
-                _explaining.value = false
+                _explainingHistoryKeys.update { it - key }
             }
         }
     }
@@ -624,5 +633,9 @@ class ReviewViewModel @Inject constructor(
         currentSessionId = null
         _selectedHistorySession.value = null
         refreshDueCount()
+    }
+
+    companion object {
+        fun historyItemKey(sessionId: Long, itemIndex: Int): String = "$sessionId:$itemIndex"
     }
 }

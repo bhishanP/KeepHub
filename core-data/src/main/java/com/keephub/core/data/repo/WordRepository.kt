@@ -71,7 +71,12 @@ interface WordRepository {
     ): Long
 
     suspend fun updateSessionStory(sessionId: Long, story: String, words: List<String>)
-    suspend fun updateSessionItemExplanation(sessionId: Long, wordId: Long, explanation: String)
+    suspend fun updateSessionItemExplanation(
+        sessionId: Long,
+        wordId: Long,
+        explanation: String,
+        itemIndex: Int? = null
+    )
     fun observeRecentReviewSessions(limit: Int = 10): Flow<List<ReviewSessionRecord>>
     suspend fun getReviewSession(id: Long): ReviewSessionRecord?
 
@@ -338,14 +343,16 @@ class WordRepositoryImpl @Inject constructor(
     override suspend fun updateSessionItemExplanation(
         sessionId: Long,
         wordId: Long,
-        explanation: String
+        explanation: String,
+        itemIndex: Int?
     ): Unit = withContext(Dispatchers.IO) {
         val existing = reviewSessionDao.getSessionById(sessionId) ?: return@withContext
         val currentItems: List<SessionReviewItem> = runCatching {
             json.decodeFromString(ListSerializer(SessionReviewItem.serializer()), existing.itemsJson)
         }.getOrDefault(emptyList())
-        val updated = currentItems.map {
-            if (it.wordId == wordId) it.copy(explanation = explanation) else it
+        val updated = currentItems.mapIndexed { idx, item ->
+            val matches = if (itemIndex != null) idx == itemIndex else item.wordId == wordId
+            if (matches) item.copy(explanation = explanation) else item
         }
         val updatedJson = json.encodeToString(ListSerializer(SessionReviewItem.serializer()), updated)
         reviewSessionDao.update(existing.copy(itemsJson = updatedJson))

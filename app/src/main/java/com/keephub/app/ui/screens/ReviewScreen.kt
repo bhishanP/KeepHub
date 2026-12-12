@@ -59,6 +59,7 @@ fun ReviewScreen(
     val recentSessions by vm.recentSessions.collectAsState()
     val selectedHistorySession by vm.selectedHistorySession.collectAsState()
     val isExplaining by vm.explaining.collectAsState()
+    val explainingHistoryKeys by vm.explainingHistoryKeys.collectAsState()
 
     Scaffold(
         topBar = {
@@ -120,10 +121,10 @@ fun ReviewScreen(
                 selectedHistorySession?.let { session ->
                     SessionDetailBottomSheet(
                         session = session,
-                        isExplaining = isExplaining,
+                        explainingKeys = explainingHistoryKeys,
                         onDismiss = { vm.dismissHistorySession() },
                         onGenerateStory = { vm.generateStoryForHistorySession(session) },
-                        onExplainMistake = { item -> vm.requestExplanationForHistoryItem(session.id, item) }
+                        onExplainMistake = { idx, item -> vm.requestExplanationForHistoryItem(session.id, idx, item) }
                     )
                 }
             }
@@ -1536,10 +1537,10 @@ private fun ReviewSessionCard(
 @Composable
 private fun SessionDetailBottomSheet(
     session: ReviewSessionRecord,
-    isExplaining: Boolean,
+    explainingKeys: Set<String>,
     onDismiss: () -> Unit,
     onGenerateStory: () -> Unit,
-    onExplainMistake: (SessionReviewItem) -> Unit
+    onExplainMistake: (Int, SessionReviewItem) -> Unit
 ) {
     val accuracy = if (session.totalQuestions > 0) {
         (session.correctCount.toFloat() / session.totalQuestions * 100).toInt()
@@ -1801,11 +1802,12 @@ private fun SessionDetailBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 session.items.forEachIndexed { idx, item ->
+                    val itemKey = ReviewViewModel.historyItemKey(session.id, idx)
                     HistoryItemCard(
                         index = idx + 1,
                         item = item,
-                        isExplaining = isExplaining,
-                        onExplainMistake = { onExplainMistake(item) }
+                        isExplaining = itemKey in explainingKeys,
+                        onExplainMistake = { onExplainMistake(idx, item) }
                     )
                 }
             }
