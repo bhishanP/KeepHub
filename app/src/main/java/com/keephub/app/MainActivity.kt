@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     KeepHubNavHost(
                         startPrefill = prefillText,
+                        onPrefillConsumed = { prefillText = null },
                         startToReview = openReviewRequested,
                         onReviewNavigated = { openReviewRequested = false }
                     )
@@ -82,10 +83,10 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            prefillText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            prefillText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()?.takeIf { it.isNotBlank() }
         }
         if (intent.action == Intent.ACTION_PROCESS_TEXT && intent.type == "text/plain") {
-            prefillText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            prefillText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()?.takeIf { it.isNotBlank() }
         }
         if (intent.getBooleanExtra("extra_open_review", false)) {
             openReviewRequested = true

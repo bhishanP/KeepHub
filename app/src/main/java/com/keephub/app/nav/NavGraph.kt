@@ -1,5 +1,6 @@
 package com.keephub.app.nav
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.navigation.NavType
@@ -19,6 +20,7 @@ object Routes {
 @Composable
 fun KeepHubNavHost(
     startPrefill: String? = null,
+    onPrefillConsumed: () -> Unit = {},
     startToReview: Boolean,
     onReviewNavigated: () -> Unit = {}
 ) {
@@ -32,11 +34,21 @@ fun KeepHubNavHost(
             onReviewNavigated()
         }
     }
+    LaunchedEffect(startPrefill) {
+        val text = startPrefill?.trim()
+        if (!text.isNullOrBlank()) {
+            kotlinx.coroutines.yield()
+            nav.navigate("add_word?prefill=${Uri.encode(text)}") {
+                launchSingleTop = true
+            }
+            onPrefillConsumed()
+        }
+    }
     NavHost(navController = nav, startDestination = startDest) {
 
         composable(Routes.WORD_LIST) {
             WordListScreen(
-                onAdd = { nav.navigate("add_word?prefill=") },
+                onAdd = { nav.navigate("add_word") },
                 onOpen = { id -> nav.navigate("word_detail/$id") },
                 navController = nav
             )
@@ -44,11 +56,16 @@ fun KeepHubNavHost(
 
         composable(
             route = Routes.ADD_WORD,
-            arguments = listOf(navArgument("prefill") { type = NavType.StringType; nullable = true })
+            arguments = listOf(
+                navArgument("prefill") {
+                    type = NavType.StringType
+                    defaultValue = ""
+                }
+            )
         ) { backStack ->
-            val prefillArg = backStack.arguments?.getString("prefill") ?: startPrefill
+            val prefillArg = backStack.arguments?.getString("prefill") ?: ""
             AddWordScreen(
-                initialTerm = prefillArg ?: "",
+                initialTerm = prefillArg,
                 onSaved = { id -> nav.navigate("word_detail/$id") { popUpTo(Routes.WORD_LIST) } },
                 onBack = { nav.popBackStack() },
                 onOpenDuplicate = { id -> nav.navigate("word_detail/$id") }

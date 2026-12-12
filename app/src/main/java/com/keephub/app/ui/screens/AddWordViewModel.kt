@@ -36,11 +36,24 @@ class AddWordViewModel @Inject constructor(
     val uiState: StateFlow<AddUiState> = _ui.asStateFlow()
 
     private var debounceJob: Job? = null
+    private var lastAppliedInitial: String? = null
 
     fun setInitial(term: String) {
-        if (_ui.value.termField.isBlank() && term.isNotBlank()) {
-            _ui.update { it.copy(termField = term, canSave = true) }
-            checkDuplicateDebounced(term)
+        val cleaned = cleanPrefillTerm(term)
+        if (cleaned.isNotBlank() && cleaned != lastAppliedInitial) {
+            lastAppliedInitial = cleaned
+            _ui.update { it.copy(termField = cleaned, canSave = true) }
+            checkDuplicateDebounced(cleaned)
+        }
+    }
+
+    private fun cleanPrefillTerm(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return if (!trimmed.contains(Regex("\\s"))) {
+            trimmed.trim { !it.isLetterOrDigit() && it != '-' && it != '\'' }
+        } else {
+            trimmed
         }
     }
 
